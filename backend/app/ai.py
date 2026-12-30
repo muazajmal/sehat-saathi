@@ -19,7 +19,7 @@ def gemini_json(prompt: str, extra_parts: list | None = None, timeout: float = 2
         "generationConfig": {"responseMimeType": "application/json", "temperature": temperature},
     }
     try:
-        r = httpx.post(url, params={"key": settings.gemini_api_key}, json=body, timeout=timeout)
+        r = httpx.post(url, headers={"x-goog-api-key": settings.gemini_api_key}, json=body, timeout=timeout)
         r.raise_for_status()
         return json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
     except Exception as exc:

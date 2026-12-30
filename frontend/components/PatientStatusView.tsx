@@ -33,6 +33,7 @@ export default function PatientStatusView() {
   const [error, setError] = useState<string | null>(null);
   const [locating, setLocating] = useState(false);
   const [locError, setLocError] = useState<string | null>(null);
+  const [replyError, setReplyError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const load = useCallback(async () => {
@@ -73,6 +74,16 @@ export default function PatientStatusView() {
       setLocError(t.locationBlocked);
     } finally {
       setLocating(false);
+    }
+  }
+
+  async function answer(reply: "coming" | "cancelled") {
+    setReplyError(null);
+    try {
+      await apiCall(`/api/patient/reply?c=${c}&t=${encodeURIComponent(token)}&reply=${reply}`, { method: "POST" });
+      await load();
+    } catch (e) {
+      setReplyError(e instanceof ApiError ? e.message : "Couldn't save your answer. Please try again.");
     }
   }
 
@@ -182,20 +193,19 @@ export default function PatientStatusView() {
                 ) : (
                   <>
                     <button type="button" className="btn btn-primary" onClick={async () => {
-                      await apiCall(`/api/patient/reply?c=${c}&t=${encodeURIComponent(token)}&reply=coming`, { method: "POST" });
-                      load();
+                      await answer("coming");
                     }}>
                       ✓ {lang === "ur" ? "میں آؤں گا/گی" : "I'll come"}
                     </button>
                     <button type="button" className="btn btn-quiet" onClick={async () => {
                       if (!window.confirm(lang === "ur" ? "کیا آپ یہ وقت منسوخ کرنا چاہتے ہیں؟" : "Cancel this visit? The time will be given to someone else.")) return;
-                      await apiCall(`/api/patient/reply?c=${c}&t=${encodeURIComponent(token)}&reply=cancelled`, { method: "POST" });
-                      load();
+                      await answer("cancelled");
                     }}>
                       {lang === "ur" ? "منسوخ کریں" : "Cancel"}
                     </button>
                   </>
                 )}
+                {replyError && <div className="error" role="alert">{replyError}</div>}
               </div>
             )}
             {st.held_slot && (

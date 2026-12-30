@@ -359,9 +359,7 @@ def press_sos(e: int, t: str, body: Where | None = None, db: Session = Depends(g
             msg = (f"EMERGENCY BUTTON pressed by {el.name} (elder app) at {_hhmm(t0)}. "
                    f"{_card(el) or 'No medical card yet.'}. Guardians: {who or 'none'}. "
                    f"Please call now and send an ambulance if they don't answer.")
-            c = services.create_intake(db, phone, el.name, msg, "web")
-            c.urgency, c.needs_callback = "urgent", True
-            c.red_flags = list(dict.fromkeys([*(c.red_flags or []), "Elder emergency button"]))
+            c = services.create_intake(db, phone, el.name, msg, "web", emergency="Elder emergency button", language=el.lang)
             ev.case_id = c.id
             db.commit()
         except Exception as x:

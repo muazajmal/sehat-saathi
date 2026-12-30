@@ -26,7 +26,8 @@ from .services import now
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
 EMAIL_RX = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[a-zA-Z]{2,24}$")
-DEFAULT_HOOK = "https://muazajmal212.app.n8n.cloud/webhook/sehat-saathi-email-7d41c9e2b8"
+# Used only on the live site, so a laptop or a test run never calls the real Gmail workflow.
+DEFAULT_HOOK = "" if not os.getenv("VERCEL") else "https://muazajmal212.app.n8n.cloud/webhook/sehat-saathi-email-7d41c9e2b8"
 
 
 def valid(email: str) -> bool:

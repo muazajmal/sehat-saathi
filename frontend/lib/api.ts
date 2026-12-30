@@ -420,7 +420,7 @@ export const api = {
     call<SessionInfo>("/api/auth/signup", { method: "POST", body: JSON.stringify({ phone, name, password, email }) }),
   me: () => call<Account>("/api/auth/me"),
   changePassword: (old_password: string, new_password: string) =>
-    call<{ ok: boolean }>("/api/auth/password", { method: "POST", body: JSON.stringify({ old_password, new_password }) }),
+    call<{ ok: boolean; token: string }>("/api/auth/password", { method: "POST", body: JSON.stringify({ old_password, new_password }) }),
   myCases: () => call<MyCase[]>("/api/me/cases"),
   team: () => call<Account[]>("/api/admin/accounts?role=staff"),
   patientAccounts: () => call<Account[]>("/api/admin/accounts?role=patient"),

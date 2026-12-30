@@ -43,7 +43,9 @@ PAIN = ["درد", "پیڑ", "پِیڑ", "=سور", "ألم", "الم", "وجع",
 BREATH = ["سانس", "ساہ", "ساه", "ساهه", "تنفس", "التنفس", "=نفس", "=نفسم", "saans", "sans", "saah", "breath", "breathe"]
 CANT = ["نہیں", "نئیں", "=نہ", "=نه", "نٿو", "نٿي", "مشکل", "اوکھا", "تکلیف", "تڪليف", "=بند", "تنګ", "تنگی", "ضيق",
         "صعوبة", "لا أستطيع", "نمیتوانم", "نمیتونم", "nahi", "=nai", "mushkil", "can't", "cannot", "cant", "hard to",
-        "short of"]
+        "short of", "difficult", "trouble", "struggling", "دشواری", "دقت"]
+POISON = ["poison", "zeher", "zehar", "زہر", "زهر"]
+SWALLOWED = ["drank", "drunk", "swallow", "=ate", "=eaten", "pi li", "pee li", "kha li", "پی ل", "کھا ل"]
 # No bare "blood"/"خون" here: "blood pressure bohat zyada" must not read as heavy bleeding.
 BLOOD = ["لہو", "=رت", "وینه", "نزيف", "نزف", "خونریزی", "خون‌ریزی", "خون بہ", "خون آ", "khoon beh", "khoon aa",
          "lahu", "bleeding", "bleed"]
@@ -55,10 +57,13 @@ CHILD = ["بچے", "بچہ", "بچی", "نومولود", "ٻال", "ٻار", "=�
 HIGH_FEVER = ["تیز بخار", "تيز بخار", "تیز تاپ", "سخت بخار", "سخته تبه", "ډېره تبه", "لوړه تبه", "حرارة عالية",
               "حمى شديدة", "حرارة مرتفعة", "تب بالا", "تب شدید", "تب زیاد", "tez bukhar", "high fever", "103", "104"]
 
+HEART_ATTACK_UR = "دل کا دورہ"
+
 RED_FLAGS: list[tuple[str, list]] = [
     ("Chest pain", ["chest pain", "seene mein dard", "seenay mein dard", "seene me dard", "سینے میں درد",
                     "درد قفسه سینه", "درد سینه", "ألم في الصدر", "د سینې درد", (CHEST, PAIN)]),
-    ("Breathing difficulty", ["can't breathe", "cant breathe", "shortness of breath", "saans nahi", "saans lene mein",
+    ("Heart attack signs", ["heart attack", "cardiac arrest", "dil ka dora", "dil ka daura", "dil ka doora", HEART_ATTACK_UR]),
+    ("Breathing difficulty", ["not breathing", "stopped breathing", "can't breathe", "cant breathe", "shortness of breath", "saans nahi", "saans lene mein",
                               "سانس نہیں", "سانس لینے میں", "تنگی نفس", "ضيق في التنفس", "ضيق تنفس", "صعوبة في التنفس",
                               "ساہ نہیں", "ساه نه", "ساهه نٿو", (BREATH, CANT)]),
     ("Unconscious / fainting", ["unconscious", "fainted", "passed out", "behosh", "بے ہوش", "بیہوش", "بيهوش",
@@ -72,6 +77,8 @@ RED_FLAGS: list[tuple[str, list]] = [
     ("Pregnancy warning", ["pregnant bleeding", "hamal mein khoon", "حمل میں خون", (PREGNANT, BLOOD + ["spotting"])]),
     ("Infant high fever", ["baby fever", "bachay ko tez bukhar", "infant fever", "بچے کو تیز بخار", "نومولود",
                            (CHILD, HIGH_FEVER)]),
+    ("Poisoning", [(POISON, SWALLOWED)]),
+    ("Snake bite", ["snake bit", "snakebit", "saanp ne", "sanp ne", "سانپ نے", "سانپ کاٹ"]),
     ("Suicidal thoughts", ["kill myself", "suicide", "khudkushi", "خودکشی", "خودڪشي", "انتحار", "أقتل نفسي",
                            "ځان وژنه", "ځان ووژنم", "پاڻ کي ماري"]),
 ]
@@ -145,8 +152,9 @@ _WORD_SPLIT = re.compile(r"[\w\u0600-\u06FF\u0750-\u077F\u200c]+")
 
 def _normalise(text: str) -> str:
     # Arabic yeh/kaf -> Urdu/Persian forms so one word list covers both spellings,
+    # phones' curly apostrophe -> plain ("can’t" must match "can't"),
     # and drop the zero-width non-joiner Persian uses inside words.
-    return text.lower().replace("ي", "ی").replace("ك", "ک").replace("\u200c", "")
+    return text.lower().replace("ي", "ی").replace("ك", "ک").replace("\u200c", "").replace("\u2019", "'")
 
 
 def _term_in(term: str, low: str, words: set[str]) -> bool:
@@ -173,6 +181,9 @@ def default_reply(urgency: str, language: str = "ur") -> str:
 
 def rules_triage(message: str) -> TriageResult:
     flags = _hits(message, RED_FLAGS)
+    # "دورہ" alone means a fit, but "دل کا دورہ" is a heart attack: don't also show the seizure guide.
+    if HEART_ATTACK_UR in message and "Seizure" not in _hits(message.replace(HEART_ATTACK_UR, ""), RED_FLAGS):
+        flags = [f for f in flags if f != "Seizure"]
     same_day = _hits(message, SAME_DAY)
     specialty = (_hits(message, SPECIALTY_HINTS) or ["general"])[0]
 
@@ -220,6 +231,8 @@ def rules_triage(message: str) -> TriageResult:
     )
 
 
+SPECIALTIES = ("general", "paediatrics", "gynaecology", "dermatology")
+
 GEMINI_PROMPT = """You are a triage assistant for a Pakistani family clinic. You do NOT diagnose
 and you do NOT confirm appointments. A doctor reviews everything you produce.
 
@@ -253,7 +266,7 @@ def gemini_triage(message: str, timeout: float = 12.0) -> TriageResult | None:
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
     }
     try:
-        r = httpx.post(url, params={"key": settings.gemini_api_key}, json=body, timeout=timeout)
+        r = httpx.post(url, headers={"x-goog-api-key": settings.gemini_api_key}, json=body, timeout=timeout)
         r.raise_for_status()
         text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
         data = json.loads(text)
@@ -263,15 +276,18 @@ def gemini_triage(message: str, timeout: float = 12.0) -> TriageResult | None:
         language = str(data.get("language") or "").strip().lower()[:16]
         if not re.fullmatch(r"[a-z_]{2,8}", language):
             language = detect_language(message)
+        ai_flags = data.get("red_flags") or []
+        if isinstance(ai_flags, str):
+            ai_flags = [ai_flags]
         return TriageResult(
             urgency=urgency,
             summary=str(data.get("summary", "")).strip()[:600],
-            red_flags=[str(f) for f in data.get("red_flags", [])][:6],
-            specialty=str(data.get("specialty", "general")),
+            red_flags=[str(f)[:80] for f in ai_flags][:6],
+            specialty=data.get("specialty") if data.get("specialty") in SPECIALTIES else "general",
             reply_ur=str(data.get("reply") or data.get("reply_ur") or "").strip()[:600],
             language=language,
             engine=settings.gemini_model,
-            confidence=float(data.get("confidence", 0.6)),
+            confidence=min(1.0, max(0.0, float(data.get("confidence") or 0.6))),
         )
     except Exception as exc:  # network, quota, bad JSON: fall back to rules
         log.warning("Gemini triage failed, using rules only: %s", exc)

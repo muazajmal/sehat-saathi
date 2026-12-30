@@ -30,6 +30,8 @@ class Settings:
     whatsapp_token: str = os.getenv("WHATSAPP_TOKEN", "")
     whatsapp_phone_id: str = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
     whatsapp_verify_token: str = os.getenv("WHATSAPP_VERIFY_TOKEN", "sehat-saathi-verify")
+    # Meta app secret. When set, the inbound webhook only accepts messages really signed by Meta.
+    whatsapp_app_secret: str = os.getenv("WHATSAPP_APP_SECRET", "")
     n8n_escalation_webhook: str = os.getenv("N8N_ESCALATION_WEBHOOK", "")
     n8n_dispatch_webhook: str = os.getenv("N8N_DISPATCH_WEBHOOK", "")
     # Public website address, used to build the responder's tracking link.

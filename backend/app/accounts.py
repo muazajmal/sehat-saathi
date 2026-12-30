@@ -6,13 +6,13 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from . import auth, patient as patient_view, tenancy
 from .config import settings
 from .db import get_db
-from .models import Account, Case, Lead, Patient, Slot, Tenant
+from .models import Account, Case, ContactEmail, Lead, Patient, Slot, Tenant
 from .services import now
 
 router = APIRouter(prefix="/api")
@@ -87,6 +87,9 @@ def create(db: Session, role: str, phone: str, name: str, password: str, special
                 hospital=tenancy.name_of(db, hospital_id) if role in auth.STAFF_ROLES else "", specialty=specialty,
                 active=True, created_at=now(), hospital_id=hospital_id)
     db.add(a)
+    # An email typed on the public request form before this account existed could be anyone's, and password
+    # resets go to the saved email. So an account starts without one, unless given at sign-up.
+    db.execute(delete(ContactEmail).where(ContactEmail.phone == phone))
     db.commit()
     return a
 
@@ -140,7 +143,7 @@ def change_password(body: PasswordIn, a: Account = Depends(auth.current_account)
         raise HTTPException(401, "Your current password is wrong.")
     a.password_hash = auth.hash_password(body.new_password)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "token": auth.make_token(a)}  # other devices are logged out; this one gets a new login
 
 
 # ---------- Patient app ----------

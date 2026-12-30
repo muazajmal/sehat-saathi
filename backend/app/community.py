@@ -8,14 +8,14 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from . import ai, areas, auth, inbox as notify, services, tenancy, transport
 from .config import settings
 from .db import get_db
-from .models import (Account, AreaAlert, BloodAsk, BloodRequest, Case, CaseLocation, Checkin, DoseLog, Donor, Elder,
-                     Medicine, Notification, Patient, SampleSignal)
+from .models import (Account, AreaAlert, Attempt, BloodAsk, BloodRequest, Case, CaseLocation, Checkin, DoseLog, Donor, Elder,
+                     Medicine, Notification, Patient, SampleSignal, WhatsappMessage)
 from .services import now
 
 router = APIRouter(prefix="/api")
@@ -229,7 +229,8 @@ def donor_out(d: Donor) -> dict:
 
 
 @router.post("/donors", status_code=201)
-def donor_signup(body: DonorIn, request: Request, db: Session = Depends(get_db)):
+def donor_signup(body: DonorIn, request: Request, authorization: str | None = Header(default=None),
+                 db: Session = Depends(get_db)):
     tenancy.limit(db, f"donor:{tenancy.client_ip(request)}", 10, 60)
     if not body.eligible:
         raise HTTPException(422, "Only people aged 18 to 60, over 50 kg and in good health can join.")
@@ -238,7 +239,14 @@ def donor_signup(body: DonorIn, request: Request, db: Session = Depends(get_db))
     if body.lat is not None and body.lng is not None:
         area = areas.nearest_area(body.lat, body.lng) or area
     d = db.scalar(select(Donor).where(Donor.phone == phone))
-    last = datetime.strptime(body.last_donated, "%Y-%m-%d") if body.last_donated else None
+    if d is not None:  # the reply carries the donor's private key, so only that person may update their entry
+        me = auth.account_from_header(db, authorization)
+        if me is None or me.phone != phone:
+            raise HTTPException(409, "This number is already on the donor list. Log in with it to change your details.")
+    try:
+        last = datetime.strptime(body.last_donated, "%Y-%m-%d") if body.last_donated else None
+    except ValueError:
+        raise HTTPException(422, "That date doesn't look right.")
     if d is None:
         d = Donor(phone=phone, token=secrets.token_urlsafe(24), created_at=now(), name=body.name.strip(),
                   blood_group=body.blood_group)
@@ -614,12 +622,9 @@ def checkin(e: int, t: str, status: Literal["ok", "help"], db: Session = Depends
                       ur=(f"{el.name} نے 'مجھے مدد چاہیے' دبایا",
                           f"ابھی {el.name} کو کال کریں{' (' + el.phone + ')' if el.phone else ''}۔ ایمرجنسی میں 1122 پر کال کریں۔"))
         if el.phone:
-            case = services.create_intake(db, el.phone, el.name,
+            services.create_intake(db, el.phone, el.name,
                                           f"Elder check-in: {el.name} pressed 'I need help' on the daily check-in. Please call now.",
-                                          "web")
-            case.urgency, case.needs_callback = "urgent", True
-            case.red_flags = list({*(case.red_flags or []), "Elder asked for help"})
-            db.commit()
+                                          "web", emergency="Elder asked for help", language=el.lang)
     else:
         notify.notify(db, fam.phone, "elder", f"{el.name} checked in: okay ✓", "", "/patient/family",
                       dedupe=f"elder-ok:{el.id}:{today()}", ur=(f"{el.name} نے بتایا: میں ٹھیک ہوں ✓", ""))
@@ -632,6 +637,9 @@ def tick(db: Session) -> dict:
     """Send what has fallen due. Safe to run any number of times: each message has a one-time key."""
     t, day = now(), today()
     sent = {"medicine": 0, "elder_reminder": 0, "elder_missed": 0}
+    db.execute(delete(Attempt).where(Attempt.at < t - timedelta(days=2)))  # the longest rate limit looks back 1 day
+    db.execute(delete(WhatsappMessage).where(WhatsappMessage.at < t - timedelta(days=14)))
+    db.commit()
     from . import elder_sos
 
     sent["sos_escalated"] = elder_sos.check(db)  # emergency button: no answer within 1 minute
