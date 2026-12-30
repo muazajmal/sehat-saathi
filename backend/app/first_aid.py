@@ -7,6 +7,7 @@ import re
 
 FLAG_TO_GUIDE = {
     "Chest pain": "heart",
+    "Heart attack signs": "heart",
     "Breathing difficulty": "breathing",
     "Unconscious / fainting": "unconscious",
     "Heavy bleeding": "bleeding",

@@ -62,7 +62,7 @@ def test_voice_sends_audio_to_gemini_and_returns_text(monkeypatch):
         def json(self):
             return {"candidates": [{"content": {"parts": [{"text": self.text}]}}]}
 
-    def fake_post(url, params, json, timeout):
+    def fake_post(url, headers, json, timeout):
         seen.update(url=url, body=json)
         return Resp()
 

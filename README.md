@@ -87,7 +87,8 @@ npm run dev
 - http://localhost:3000/desk — the clinic desk (type your name in the bottom-left card before approving)
 - http://localhost:3000/desk/schedule — each doctor's day: booked, held by AI, free
 
-**Tests:** `cd backend && pytest -q`
+**Tests:** `cd backend && pytest -q`. To test on Postgres, like production, point
+`TEST_DATABASE_URL` at an empty throwaway database.
 
 ## Turn on the real integrations
 
@@ -97,6 +98,7 @@ All optional. Everything runs without them; outbound messages are logged instead
 | --- | --- |
 | `GEMINI_API_KEY` | Gemini triage (summary, specialty, Urdu reply). Rules still run and can only make it *more* urgent. |
 | `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN` | Real WhatsApp replies via Cloud API, and the inbound webhook at `/webhook/whatsapp`. |
+| `WHATSAPP_APP_SECRET` | Checks that inbound WhatsApp messages were really signed by Meta. Set it before going live. |
 | `N8N_ESCALATION_WEBHOOK` | Urgent cases POST here so n8n can call the duty doctor (Retell AI / Twilio). |
 | `DATABASE_URL` | Supabase Postgres instead of SQLite (see `.env.example` for the format). |
 
@@ -171,7 +173,7 @@ Open `/login`. It has two doors:
 | **Patient** | Signs up free at `/login` with phone + password | **My requests** (`/patient/home`): every request sent from their number (website, WhatsApp, Telegram), with the doctor's decision. The request form fills in their name and number |
 
 Phone + password only, so there is no SMS cost. Passwords are stored as PBKDF2 hashes; logins are signed 7-day
-tokens (`AUTH_SECRET`). A patient token can never open the desk, and the staff door refuses patient accounts.
+tokens (`AUTH_SECRET`), and changing a password logs out every other device. A patient token can never open the desk, and the staff door refuses patient accounts.
 Getting help **never needs an account**: `/patient` and Call 1122 stay open to everyone.
 
 Demo accounts (seeded with `SEED_DEMO=1`, sample data only; switch them off on the Team page for real use):

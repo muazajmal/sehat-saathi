@@ -39,12 +39,12 @@ def transcribe(audio_b64: str, mime: str, ui_lang: str) -> str:
                              "thinkingConfig": {"thinkingBudget": 0}},
     }
     try:
-        r = httpx.post(url, params={"key": settings.gemini_api_key}, json=body, timeout=25)
+        r = httpx.post(url, headers={"x-goog-api-key": settings.gemini_api_key}, json=body, timeout=25)
     except httpx.HTTPError as exc:
         log.warning("Transcription request failed: %s", type(exc).__name__)
         raise HTTPException(502, "Couldn't reach the voice service. Please type instead, or try again.")
     if r.status_code != 200:
-        # Log Gemini's own message, never the URL (it carries the key).
+        # Log Gemini's own message, never the request.
         try:
             reason = r.json().get("error", {}).get("message", "")[:300]
         except ValueError:

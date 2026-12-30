@@ -3,24 +3,26 @@
 Run:  uvicorn app.main:app --reload --port 8000
 Docs: http://localhost:8000/docs
 """
+import hashlib
+import hmac
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from typing import Literal
 
-import secrets
-
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import accounts, auth, community, elder_sos, emails, ops, tenancy, billing, dispatch, members, patient, services, summary, transport
 from .config import settings
 from .db import Base, engine, get_db
-from .models import AmbulanceMember, AuditEvent, Case, Charge, Dispatch, Lead, Patient, Responder, Slot, Tenant
+from .models import AmbulanceMember, AuditEvent, Case, Charge, Dispatch, Lead, Patient, Responder, Slot, Tenant, WhatsappMessage
 from .schemas import (
     TranscribeIn,
     AmbulanceIn,
@@ -60,6 +62,7 @@ from .schemas import (
 from .triage import rules_triage, triage
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # its INFO lines print full URLs, including private webhook addresses
 
 
 def _init_db():
@@ -166,7 +169,8 @@ def staff_check():
 # ---------- Intake ----------
 
 @app.post("/api/intake", response_model=IntakeOut, status_code=201)
-def intake(body: IntakeIn, request: Request, db: Session = Depends(get_db)):
+def intake(body: IntakeIn, request: Request, authorization: str | None = Header(default=None),
+           db: Session = Depends(get_db)):
     """A patient message from any channel (patient website, demo, n8n). Public."""
     tenancy.limit(db, f"intake-ip:{accounts.client_ip(request)}", 60, 60,
                   "Too many requests from this connection. Please wait, or call 1122 in an emergency.")
@@ -177,7 +181,10 @@ def intake(body: IntakeIn, request: Request, db: Session = Depends(get_db)):
     if body.lat is not None and body.lng is not None:
         dispatch.set_location(db, case.id, body.lat, body.lng, body.location_label, "web")
     if body.email.strip():
-        emails.save_email(db, case.patient.phone, body.email)
+        # Password resets go to the saved email, so only the logged-in person may set it once an account exists.
+        owner, me = auth.find(db, case.patient.phone), auth.account_from_header(db, authorization)
+        if owner is None or (me is not None and me.id == owner.id):
+            emails.save_email(db, case.patient.phone, body.email)
     token = patient.issue_token(db, case.id)
     db.refresh(case)
     out = IntakeOut.model_validate(
@@ -300,6 +307,8 @@ def list_slots(
 @app.post("/api/slots", response_model=SlotOut, status_code=201)
 def add_slot(body: SlotIn, h: int = Depends(H), db: Session = Depends(get_db)):
     slot = Slot(**body.model_dump(), status="open", hospital_id=h)
+    if slot.starts_at.tzinfo is not None:
+        slot.starts_at = slot.starts_at.astimezone(settings.tz)
     slot.starts_at = slot.starts_at.replace(tzinfo=None)
     db.add(slot)
     db.commit()
@@ -308,8 +317,8 @@ def add_slot(body: SlotIn, h: int = Depends(H), db: Session = Depends(get_db)):
 
 @app.get("/api/schedule", response_model=list[ScheduleSlot])
 def schedule(day: date | None = None, h: int = Depends(H), db: Session = Depends(get_db)):
-    _renew_slots(db)
     """Every slot for one day, with the patient attached to held or booked ones."""
+    _renew_slots(db)
     d = day or services.now().date()
     start = datetime.combine(d, datetime.min.time())
     slots = list(
@@ -324,7 +333,9 @@ def schedule(day: date | None = None, h: int = Depends(H), db: Session = Depends
         {
             c.proposed_slot_id: c
             for c in db.scalars(
-                select(Case).where(Case.proposed_slot_id.in_(ids), Case.status != "rejected")
+                select(Case).where(Case.proposed_slot_id.in_(ids), Case.status != "rejected",
+                                   # a cancelled visit's time may already belong to someone else
+                                   or_(Case.patient_reply.is_(None), Case.patient_reply != "cancelled"))
             )
         }
         if ids
@@ -548,7 +559,8 @@ def stats(h: int = Depends(H), db: Session = Depends(get_db)):
     )
     reviewed = list(
         db.execute(
-            select(Case.created_at, Case.reviewed_at).where(Case.hospital_id == h, Case.reviewed_at.is_not(None)).limit(200)
+            select(Case.created_at, Case.reviewed_at).where(Case.hospital_id == h, Case.reviewed_at.is_not(None))
+            .order_by(Case.reviewed_at.desc()).limit(200)
         )
     )
     avg = (
@@ -556,8 +568,10 @@ def stats(h: int = Depends(H), db: Session = Depends(get_db)):
         if reviewed
         else None
     )
-    active = db.scalar(select(func.count()).where(Dispatch.status.in_(dispatch.ACTIVE)))
-    due = db.scalar(select(func.coalesce(func.sum(Charge.amount_pkr), 0)).where(Charge.status == "due"))
+    active = db.scalar(select(func.count(Dispatch.id)).join(Case, Case.id == Dispatch.case_id)
+                       .where(Case.hospital_id == h, Dispatch.status.in_(dispatch.ACTIVE)))
+    due = db.scalar(select(func.coalesce(func.sum(Charge.amount_pkr), 0)).join(Case, Case.id == Charge.case_id)
+                    .where(Case.hospital_id == h, Charge.status == "due"))
     free = db.scalar(select(func.count()).where(Responder.status == "available"))
     joining = db.scalar(select(func.count()).where(AmbulanceMember.status == "pending"))
     return StatsOut(
@@ -593,11 +607,39 @@ def whatsapp_verify(request: Request):
     raise HTTPException(403, "Verify token does not match WHATSAPP_VERIFY_TOKEN")
 
 
+async def whatsapp_payload(request: Request) -> dict:
+    """The webhook body, once we know Meta sent it (when WHATSAPP_APP_SECRET is set)."""
+    raw = await request.body()
+    if settings.whatsapp_app_secret:
+        good = "sha256=" + hmac.new(settings.whatsapp_app_secret.encode(), raw, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(request.headers.get("x-hub-signature-256", "").encode(), good.encode()):
+            raise HTTPException(403, "Bad signature.")
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Expected a JSON object.")
+    return payload
+
+
+def _first_time(db: Session, message_id: str) -> bool:
+    """Meta sends a message again when we answer slowly. Each one may only make one case."""
+    if not message_id:
+        return True
+    db.add(WhatsappMessage(message_id=message_id, at=services.now()))
+    try:
+        db.commit()
+        return True
+    except IntegrityError:
+        db.rollback()
+        return False
+
+
 @app.post("/webhook/whatsapp")
-async def whatsapp_inbound(request: Request, db: Session = Depends(get_db)):
+def whatsapp_inbound(payload: dict = Depends(whatsapp_payload), db: Session = Depends(get_db)):
     """Text messages become cases. Voice notes are best sent through n8n
     (download media -> Whisper/Groq STT -> POST /api/intake)."""
-    payload = await request.json()
     created = []
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
@@ -617,9 +659,18 @@ async def whatsapp_inbound(request: Request, db: Session = Depends(get_db)):
                     continue
                 if msg.get("type") != "text":
                     continue
+                mid = str(msg.get("id") or "")
+                if not _first_time(db, mid):
+                    continue
                 phone = "+" + msg["from"]
-                case = services.create_intake(
-                    db, phone, names.get(msg["from"], ""), msg["text"]["body"], "whatsapp"
-                )
+                try:
+                    case = services.create_intake(
+                        db, phone, names.get(msg["from"], ""), msg["text"]["body"], "whatsapp"
+                    )
+                except Exception:
+                    db.rollback()  # let Meta's next try have another go
+                    db.query(WhatsappMessage).filter(WhatsappMessage.message_id == mid).delete()
+                    db.commit()
+                    raise
                 created.append(case.id)
     return {"received": True, "cases": created}

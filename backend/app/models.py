@@ -533,6 +533,16 @@ class ResetToken(Base):
     used: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class WhatsappMessage(Base):
+    """WhatsApp message ids already handled, so a repeated delivery never makes a second case."""
+
+    __tablename__ = "whatsapp_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    message_id: Mapped[str] = mapped_column(String(200), unique=True)
+    at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
 class Attempt(Base):
     """For rate limits: one row per attempt at something that can be abused (login, sign-up, requests)."""
 

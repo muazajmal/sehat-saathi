@@ -19,7 +19,7 @@ from . import areas, auth, emails, inbox as notify, patient, tenancy
 from .config import settings
 from .db import get_db
 from .models import (Account, AuditEvent, Case, CaseAccess, CaseLocation, Checkin, ContactEmail, DoseLog, Donor, Elder,
-                     Medicine, Notification, Patient, PushSub, ResetToken, Slot)
+                     ElderGuardian, Medicine, Notification, Patient, PushSub, ResetToken, Slot, SosEvent)
 from .services import now
 
 router = APIRouter(prefix="/api")
@@ -50,6 +50,10 @@ def patient_reply(c: int, t: str, reply: Literal["coming", "cancelled"], db: Ses
     case = _case_by_token(db, c, t)
     if case.status != "approved" or case.proposed_slot is None or case.attendance:
         raise HTTPException(409, "There is no upcoming appointment to answer for.")
+    if case.patient_reply == "cancelled":  # the time was already freed and may be someone else's now
+        if reply == "cancelled":
+            return {"patient_reply": case.patient_reply}
+        raise HTTPException(409, "You cancelled this visit. Please send a new request for another time.")
     if case.proposed_slot.starts_at <= now():
         raise HTTPException(409, "This appointment time has already passed.")
     case.patient_reply, case.patient_reply_at = reply, now()
@@ -247,7 +251,8 @@ def reset(body: ResetIn, db: Session = Depends(get_db)):
         raise HTTPException(400, "This reset link has expired. Ask for a new one.")
     a = db.get(Account, body.u)
     a.password_hash = auth.hash_password(body.password)
-    rt.used = True
+    for other in db.scalars(select(ResetToken).where(ResetToken.account_id == a.id, ResetToken.used.is_(False))):
+        other.used = True  # older reset links stop working too
     db.commit()
     return {"ok": True}
 
@@ -267,7 +272,8 @@ def delete_me(body: DeleteIn, a: Account = Depends(auth.patient_only), db: Sessi
         db.execute(delete(DoseLog).where(DoseLog.medicine_id == m.id))
         db.delete(m)
     for e in db.scalars(select(Elder).where(Elder.family_account_id == a.id)):
-        db.execute(delete(Checkin).where(Checkin.elder_id == e.id))
+        for table in (Checkin, ElderGuardian, SosEvent):
+            db.execute(delete(table).where(table.elder_id == e.id))
         db.execute(delete(PushSub).where(PushSub.owner == f"elder:{e.id}"))
         db.delete(e)
     donor = db.scalar(select(Donor).where(Donor.phone == phone))
@@ -281,6 +287,7 @@ def delete_me(body: DeleteIn, a: Account = Depends(auth.patient_only), db: Sessi
         p.name, p.phone = "", f"deleted:{p.id}"
         for c in db.scalars(select(Case).where(Case.patient_id == p.id)):
             c.message = "[removed at the patient's request]"
+    db.flush()
     db.delete(a)
     db.commit()
     return {"ok": True}

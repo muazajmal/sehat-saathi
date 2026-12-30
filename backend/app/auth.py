@@ -83,8 +83,14 @@ def _unb64(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
+def _password_mark(acc: Account) -> str:
+    """Changes whenever the password does, so a new password ends every older login."""
+    return hmac.new(_secret(), acc.password_hash.encode(), hashlib.sha256).hexdigest()[:16]
+
+
 def make_token(acc: Account) -> str:
-    payload = _b64(json.dumps({"id": acc.id, "role": acc.role, "exp": int(time.time()) + TOKEN_DAYS * 86400}).encode())
+    payload = _b64(json.dumps({"id": acc.id, "role": acc.role, "pw": _password_mark(acc),
+                               "exp": int(time.time()) + TOKEN_DAYS * 86400}).encode())
     sig = _b64(hmac.new(_secret(), payload.encode(), hashlib.sha256).digest())
     return payload + "." + sig
 
@@ -108,7 +114,12 @@ def account_from_header(db: Session, authorization: str | None) -> Account | Non
     if not data:
         return None
     acc = db.get(Account, data["id"])
-    return acc if acc and acc.active else None
+    if acc is None or not acc.active:
+        return None
+    # Logins made before "pw" existed have no mark; they stay valid until they expire (7 days).
+    if "pw" in data and not hmac.compare_digest(str(data["pw"]), _password_mark(acc)):
+        return None
+    return acc
 
 
 def current_account(authorization: str | None = Header(default=None), db: Session = Depends(get_db)) -> Account:
